@@ -10,6 +10,10 @@
 	<true/>
 	<key>com.apple.private.nehelper.privileged</key>
 	<true/>
+	<key>com.apple.private.neagent</key>
+	<true/>
+	<key>com.apple.private.networkextension.session-control</key>
+	<true/>
 	<key>com.apple.networking.vpn.configuration</key>
 	<true/>
 	<key>com.apple.developer.networking.networkextension</key>

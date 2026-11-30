@@ -17,6 +17,9 @@ typedef void (*ne_session_get_status_fn)(ne_session_t session, dispatch_queue_t 
 + (instancetype)sharedManagerForAllUsers;
 - (void)loadConfigurationsWithCompletionQueue:(dispatch_queue_t)queue
                                       handler:(void (^)(NSArray *configurations, NSError *error))handler;
+- (void)saveConfiguration:(id)configuration
+      withCompletionQueue:(dispatch_queue_t)queue
+                  handler:(void (^)(NSError *error))handler;
 @end
 
 static NSString *StatusString(int status) {
@@ -34,30 +37,36 @@ static NSString *StatusString(int status) {
     }
 }
 
-static NSUUID *FindQXConfigUUID(NSArray *configurations, BOOL debugMode) {
-    NSUUID *fallbackUUID = nil;
+static id FindQXConfig(NSArray *configurations, BOOL debugMode) {
+    id fallbackConfig = nil;
 
     for (id config in configurations) {
         NSString *appID = nil;
         NSString *name = nil;
         NSString *providerBundle = nil;
         NSUUID *identifier = nil;
+        NSNumber *enabled = nil;
+        NSNumber *onDemand = nil;
 
         @try { appID = [config valueForKey:@"application"]; } @catch (NSException *e) {}
         @try { name = [config valueForKey:@"name"]; } @catch (NSException *e) {}
         @try { identifier = [config valueForKey:@"identifier"]; } @catch (NSException *e) {}
         @try {
             id vpn = [config valueForKey:@"VPN"];
+            enabled = [vpn valueForKey:@"enabled"];
+            onDemand = [vpn valueForKey:@"onDemandEnabled"];
             id proto = [vpn valueForKey:@"protocol"];
             providerBundle = [proto valueForKey:@"providerBundleIdentifier"];
         } @catch (NSException *e) {}
 
         if (debugMode) {
-            fprintf(stderr, "config: id=%s app=%s name=%s provider=%s\n",
+            fprintf(stderr, "config: id=%s app=%s name=%s provider=%s enabled=%d onDemand=%d\n",
                     identifier.UUIDString.UTF8String ?: "(nil)",
                     appID.UTF8String ?: "(nil)",
                     name.UTF8String ?: "(nil)",
-                    providerBundle.UTF8String ?: "(nil)");
+                    providerBundle.UTF8String ?: "(nil)",
+                    enabled.intValue,
+                    onDemand.intValue);
         }
 
         if (![identifier isKindOfClass:[NSUUID class]]) {
@@ -65,19 +74,44 @@ static NSUUID *FindQXConfigUUID(NSArray *configurations, BOOL debugMode) {
         }
 
         if ([appID isKindOfClass:[NSString class]] && [appID isEqualToString:kQXBundleIdentifier]) {
-            return identifier;
+            return config;
         }
         if ([providerBundle isKindOfClass:[NSString class]] &&
             [providerBundle rangeOfString:@"quantumult" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-            return identifier;
+            return config;
         }
-        if (!fallbackUUID && [name isKindOfClass:[NSString class]] &&
+        if (!fallbackConfig && [name isKindOfClass:[NSString class]] &&
             [name rangeOfString:@"quantumult" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-            fallbackUUID = identifier;
+            fallbackConfig = config;
         }
     }
 
-    return fallbackUUID;
+    return fallbackConfig;
+}
+
+static NSError *SaveConfigSync(NEConfigurationManager *manager, id config, dispatch_queue_t q) {
+    if (![manager respondsToSelector:@selector(saveConfiguration:withCompletionQueue:handler:)]) {
+        return nil;
+    }
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block NSError *saveErr = nil;
+    [manager saveConfiguration:config withCompletionQueue:q handler:^(NSError *error) {
+        saveErr = error;
+        dispatch_semaphore_signal(sem);
+    }];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
+    return saveErr;
+}
+
+static int QueryStatusSync(ne_session_get_status_fn p_get_status, ne_session_t session, dispatch_queue_t q) {
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block int statusOut = 1;
+    p_get_status(session, q, ^(int status) {
+        statusOut = status;
+        dispatch_semaphore_signal(sem);
+    });
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+    return statusOut;
 }
 
 int main(int argc, const char *argv[]) {
@@ -134,12 +168,13 @@ int main(int argc, const char *argv[]) {
             return 1;
         }
 
-        NSUUID *qxUUID = FindQXConfigUUID(loadedConfigs, debugMode);
-        if (!qxUUID) {
+        id qxConfig = FindQXConfig(loadedConfigs, debugMode);
+        if (!qxConfig) {
             printf("not_found\n");
             return 2;
         }
 
+        NSUUID *qxUUID = [qxConfig valueForKey:@"identifier"];
         uuid_t uuidBytes;
         [qxUUID getUUIDBytes:uuidBytes];
         ne_session_t session = p_create(uuidBytes, 1);
@@ -148,34 +183,56 @@ int main(int argc, const char *argv[]) {
             return 1;
         }
 
-        dispatch_semaphore_t statusSem = dispatch_semaphore_create(0);
-        __block int currentStatus = 1;
-        p_get_status(session, q, ^(int status) {
-            currentStatus = status;
-            dispatch_semaphore_signal(statusSem);
-        });
-        dispatch_semaphore_wait(statusSem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+        int currentStatus = QueryStatusSync(p_get_status, session, q);
+        BOOL shouldStop = [cmd isEqualToString:@"stop"] ||
+                          ([cmd isEqualToString:@"toggle"] && (currentStatus == 3 || currentStatus == 2 || currentStatus == 4));
+        BOOL shouldStart = [cmd isEqualToString:@"start"] ||
+                           ([cmd isEqualToString:@"toggle"] && !shouldStop);
 
         if ([cmd isEqualToString:@"status"] || debugMode) {
             printf("%s\n", StatusString(currentStatus).UTF8String);
-        } else if ([cmd isEqualToString:@"start"]) {
-            p_start(session);
-            usleep(350000);
-            printf("connecting\n");
-        } else if ([cmd isEqualToString:@"stop"]) {
+        } else if (shouldStop) {
+            // Disable Connect On Demand first, otherwise nesessionmanager immediately reconnects Quantumult X
+            @try {
+                id vpn = [qxConfig valueForKey:@"VPN"];
+                NSNumber *onDemand = [vpn valueForKey:@"onDemandEnabled"];
+                if (onDemand.boolValue) {
+                    [vpn setValue:@NO forKey:@"onDemandEnabled"];
+                    NSError *err = SaveConfigSync(manager, qxConfig, q);
+                    if (err) {
+                        fprintf(stderr, "save(disable onDemand) err: %s\n", err.localizedDescription.UTF8String);
+                    }
+                }
+            } @catch (NSException *e) {}
+
             p_stop(session);
-            usleep(350000);
-            printf("disconnected\n");
-        } else if ([cmd isEqualToString:@"toggle"]) {
-            if (currentStatus == 3 || currentStatus == 2 || currentStatus == 4) {
-                p_stop(session);
-                usleep(350000);
-                printf("disconnected\n");
-            } else {
-                p_start(session);
-                usleep(350000);
-                printf("connecting\n");
+            for (int i = 0; i < 6; i++) {
+                usleep(150000);
+                currentStatus = QueryStatusSync(p_get_status, session, q);
+                if (currentStatus == 1) break;
             }
+            printf("%s\n", StatusString(currentStatus).UTF8String);
+        } else if (shouldStart) {
+            // Ensure VPN configuration is enabled before starting session
+            @try {
+                id vpn = [qxConfig valueForKey:@"VPN"];
+                NSNumber *enabled = [vpn valueForKey:@"enabled"];
+                if (!enabled.boolValue) {
+                    [vpn setValue:@YES forKey:@"enabled"];
+                    NSError *err = SaveConfigSync(manager, qxConfig, q);
+                    if (err) {
+                        fprintf(stderr, "save(enable vpn) err: %s\n", err.localizedDescription.UTF8String);
+                    }
+                }
+            } @catch (NSException *e) {}
+
+            p_start(session);
+            for (int i = 0; i < 6; i++) {
+                usleep(150000);
+                currentStatus = QueryStatusSync(p_get_status, session, q);
+                if (currentStatus == 3 || currentStatus == 2) break;
+            }
+            printf("%s\n", StatusString(currentStatus).UTF8String);
         }
 
         if (p_release) {

@@ -3,6 +3,7 @@
 		Mode = "Any";
 		Bundles = (
 			"com.crossutility.quantumult-x",
+			"com.crossutility.quantumult-x.quantumult-x-tunnel",
 		);
 		Classes = (
 			"NEPacketTunnelProvider",
