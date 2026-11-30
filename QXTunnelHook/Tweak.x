@@ -15,10 +15,11 @@ static CFStringRef const kQXStateDirect = CFSTR("com.conrad2379.qxcc.state.direc
 static CFStringRef const kQXStateGlobal = CFSTR("com.conrad2379.qxcc.state.proxy");
 static CFStringRef const kQXStateRule   = CFSTR("com.conrad2379.qxcc.state.filter");
 
-static NSString *const kDefaultsKeyDirect = @"qxcc_learned_payload_direct";
-static NSString *const kDefaultsKeyGlobal = @"qxcc_learned_payload_proxy";
-static NSString *const kDefaultsKeyRule   = @"qxcc_learned_payload_filter";
-static NSString *const kDefaultsKeyLast   = @"qxcc_last_mode";
+static NSString *const kDefaultsKeyDirect       = @"qxcc_learned_payload_direct";
+static NSString *const kDefaultsKeyGlobal       = @"qxcc_learned_payload_proxy";
+static NSString *const kDefaultsKeyRule         = @"qxcc_learned_payload_filter";
+static NSString *const kDefaultsKeyLast         = @"qxcc_last_mode";
+static NSString *const kDefaultsKeyStartOptions = @"qxcc_saved_start_options";
 
 static __weak NEPacketTunnelProvider *gActiveTunnelProvider = nil;
 static BOOL gIsReplayingFromCC = NO;
@@ -45,18 +46,6 @@ static void QXPostStateNotification(NSString *modeKey) {
     }
 }
 
-static NSString *QXHexStringFromData(NSData *data) {
-    const unsigned char *bytes = (const unsigned char *)data.bytes;
-    NSMutableString *hex = [NSMutableString stringWithCapacity:data.length * 2];
-    for (NSUInteger i = 0; i < data.length && i < 256; i++) {
-        [hex appendFormat:@"%02x", bytes[i]];
-    }
-    if (data.length > 256) {
-        [hex appendString:@"..."];
-    }
-    return hex;
-}
-
 static void QXAppendProbeLog(NSString *line) {
     NSLog(@"[QXCC-Probe] %@", line);
     @try {
@@ -74,22 +63,55 @@ static void QXAppendProbeLog(NSString *line) {
     } @catch (NSException *e) {}
 }
 
-static NSString *QXDetectModeFromPayload(NSData *data) {
-    if (!data || data.length == 0) return nil;
+static NSString *QXSummarizePayload(NSData *data, NSArray<NSString *> **outStrings) {
+    if (!data || data.length == 0) return @"<empty>";
 
+    // 1. Try binary/XML plist (Quantumult X uses NSKeyedArchiver bplist00)
+    NSError *plistErr = nil;
+    id plist = [NSPropertyListSerialization propertyListWithData:data
+                                                         options:NSPropertyListImmutable
+                                                          format:NULL
+                                                           error:&plistErr];
+    if ([plist isKindOfClass:[NSDictionary class]]) {
+        NSMutableArray<NSString *> *strings = [NSMutableArray array];
+        id objects = plist[@"$objects"];
+        if ([objects isKindOfClass:[NSArray class]]) {
+            for (id obj in objects) {
+                if ([obj isKindOfClass:[NSString class]]) {
+                    [strings addObject:obj];
+                } else if ([obj isKindOfClass:[NSNumber class]]) {
+                    [strings addObject:[obj stringValue]];
+                }
+            }
+            if (outStrings) *outStrings = strings;
+            return [NSString stringWithFormat:@"bplist($objects=%@)", [strings componentsJoinedByString:@", "]];
+        }
+        return [NSString stringWithFormat:@"plist(%@)", plist];
+    }
+
+    // 2. Fallback to UTF-8
     NSString *utf8 = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-    if (!utf8) return nil;
+    if (utf8) {
+        if (outStrings) *outStrings = @[utf8];
+        return [NSString stringWithFormat:@"utf8(%@)", utf8];
+    }
 
-    NSString *lower = [utf8 lowercaseString];
-    if ([lower containsString:@"all_direct"]) {
-        return @"direct";
-    }
-    if ([lower containsString:@"all_proxy"]) {
-        return @"proxy";
-    }
-    if ([lower containsString:@"filter"] &&
-        ([lower containsString:@"mode"] || [lower containsString:@"running"] || [lower containsString:@"action"] || data.length < 128)) {
-        return @"filter";
+    return [NSString stringWithFormat:@"<binary %lu bytes>", (unsigned long)data.length];
+}
+
+static NSString *QXDetectModeFromStrings(NSArray<NSString *> *strings) {
+    if (!strings) return nil;
+    for (NSString *s in strings) {
+        NSString *lower = [s lowercaseString];
+        if ([lower isEqualToString:@"all_direct"] || [lower isEqualToString:@"all-direct"] || [lower containsString:@"all_direct"]) {
+            return @"direct";
+        }
+        if ([lower isEqualToString:@"all_proxy"] || [lower isEqualToString:@"all-proxy"] || [lower containsString:@"all_proxy"]) {
+            return @"proxy";
+        }
+        if ([lower isEqualToString:@"filter"] || [lower isEqualToString:@"running_mode_filter"]) {
+            return @"filter";
+        }
     }
     return nil;
 }
@@ -97,14 +119,12 @@ static NSString *QXDetectModeFromPayload(NSData *data) {
 static void QXLearnPayloadIfApplicable(NSData *messageData) {
     if (!messageData || messageData.length == 0) return;
 
-    NSString *utf8 = [[NSString alloc] initWithData:messageData encoding:NSUTF8StringEncoding];
-    NSString *hex = QXHexStringFromData(messageData);
-    QXAppendProbeLog([NSString stringWithFormat:@"handleAppMessage (%lu bytes) utf8=%@ hex=%@",
-                      (unsigned long)messageData.length,
-                      utf8 ?: @"<binary>",
-                      hex]);
+    NSArray<NSString *> *extracted = nil;
+    NSString *summary = QXSummarizePayload(messageData, &extracted);
+    QXAppendProbeLog([NSString stringWithFormat:@"handleAppMessage (%lu bytes): %@",
+                      (unsigned long)messageData.length, summary]);
 
-    NSString *detectedMode = QXDetectModeFromPayload(messageData);
+    NSString *detectedMode = QXDetectModeFromStrings(extracted);
     if (!detectedMode) return;
 
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
@@ -139,7 +159,7 @@ static void QXReplayModeCommand(NSString *modeKey) {
     }
 
     if (!payload) {
-        QXAppendProbeLog([NSString stringWithFormat:@"Payload for '%@' not learned yet. Switch mode once inside Quantumult X to auto-learn.", modeKey]);
+        QXAppendProbeLog([NSString stringWithFormat:@"Payload for '%@' not learned yet.", modeKey]);
         return;
     }
 
@@ -176,9 +196,49 @@ static void QXDarwinCmdCallback(CFNotificationCenterRef center,
 
 static void SwizzledStartTunnel(id self, SEL _cmd, NSDictionary *options, void (^completionHandler)(NSError *)) {
     gActiveTunnelProvider = (NEPacketTunnelProvider *)self;
-    QXAppendProbeLog([NSString stringWithFormat:@"Captured active tunnel provider: %@", NSStringFromClass([self class])]);
+    QXAppendProbeLog([NSString stringWithFormat:@"startTunnelWithOptions called on %@, options=%@",
+                      NSStringFromClass([self class]), options]);
+
+    NSDictionary *effectiveOptions = options;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+
+    if (options && options.count > 0) {
+        @try {
+            NSData *plistData = [NSPropertyListSerialization dataWithPropertyList:options
+                                                                           format:NSPropertyListBinaryFormat_v1_0
+                                                                          options:0
+                                                                            error:nil];
+            if (plistData) {
+                [defaults setObject:plistData forKey:kDefaultsKeyStartOptions];
+                [defaults synchronize];
+                QXAppendProbeLog(@"Saved startTunnel options for future background starts");
+            }
+        } @catch (NSException *e) {}
+    } else {
+        NSData *savedData = [defaults dataForKey:kDefaultsKeyStartOptions];
+        if (savedData) {
+            @try {
+                id savedOptions = [NSPropertyListSerialization propertyListWithData:savedData
+                                                                            options:NSPropertyListImmutable
+                                                                             format:NULL
+                                                                              error:nil];
+                if ([savedOptions isKindOfClass:[NSDictionary class]] && [savedOptions count] > 0) {
+                    effectiveOptions = (NSDictionary *)savedOptions;
+                    QXAppendProbeLog([NSString stringWithFormat:@"Injected saved startTunnel options: %@", savedOptions]);
+                }
+            } @catch (NSException *e) {}
+        }
+    }
+
+    void (^wrappedCompletion)(NSError *) = ^(NSError *error) {
+        QXAppendProbeLog([NSString stringWithFormat:@"startTunnel completion error=%@", error ?: @"nil (SUCCESS)"]);
+        if (completionHandler) {
+            completionHandler(error);
+        }
+    };
+
     if (gOrigStartTunnel) {
-        gOrigStartTunnel(self, _cmd, options, completionHandler);
+        gOrigStartTunnel(self, _cmd, effectiveOptions, wrappedCompletion);
     }
 }
 
@@ -205,6 +265,12 @@ static void QXInstallTunnelHooks(void) {
     numClasses = objc_getClassList(classes, numClasses);
     for (int i = 0; i < numClasses; i++) {
         Class cls = classes[i];
+        NSString *clsName = NSStringFromClass(cls);
+        // Skip Apple's built-in system subclasses (NEEthernetTunnelProvider, NEIKEv2PacketTunnelProvider)
+        if ([clsName hasPrefix:@"NE"]) {
+            continue;
+        }
+
         Class superCls = class_getSuperclass(cls);
         while (superCls) {
             if (superCls == baseClass) {
@@ -218,7 +284,7 @@ static void QXInstallTunnelHooks(void) {
                     gOrigHandleAppMessage = (HandleAppMessageIMP)method_setImplementation(msgMethod, (IMP)SwizzledHandleAppMessage);
                 }
 
-                QXAppendProbeLog([NSString stringWithFormat:@"Hooked NEPacketTunnelProvider subclass: %@", NSStringFromClass(cls)]);
+                QXAppendProbeLog([NSString stringWithFormat:@"Hooked QX tunnel subclass: %@", clsName]);
                 break;
             }
             superCls = class_getSuperclass(superCls);
@@ -233,8 +299,8 @@ static void QXInstallTunnelHooks(void) {
         return;
     }
 
-    // Only activate tunnel hooks inside the PacketTunnel extension process
-    if (objc_getClass("NEPacketTunnelProvider")) {
+    // Only activate inside the tunnel extension process (not the main UI app)
+    if (![bundleID isEqualToString:kQXBundlePrefix] && objc_getClass("NEPacketTunnelProvider")) {
         QXInstallTunnelHooks();
 
         CFNotificationCenterRef center = CFNotificationCenterGetDarwinNotifyCenter();
