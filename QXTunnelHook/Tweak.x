@@ -27,6 +27,38 @@ static BOOL gOutboundModeIsObject = NO;
 typedef void (*StartTunnelIMP)(id, SEL, NSDictionary *, void (^)(NSError *));
 static StartTunnelIMP gOrigStartTunnel = NULL;
 
+typedef void (*FilterUpdateAPIIMP)(id, SEL, NSInteger, BOOL, id);
+static FilterUpdateAPIIMP gOrigFilterUpdateAPI = NULL;
+
+static void QXLogAppGroupModeKeys(NSString *tag) {
+    NSArray<NSString *> *suites = @[
+        @"group.com.crossutility.quantumult-x",
+        @"group.com.crossutility.quantumult-x.shared"
+    ];
+    for (NSString *suite in suites) {
+        NSUserDefaults *ud = [[NSUserDefaults alloc] initWithSuiteName:suite];
+        NSDictionary *dict = [ud dictionaryRepresentation];
+        NSMutableArray *hits = [NSMutableArray array];
+        for (NSString *k in dict) {
+            NSString *lk = [k lowercaseString];
+            if ([lk containsString:@"mode"] || [lk containsString:@"outbound"] || [lk containsString:@"running"]) {
+                [hits addObject:[NSString stringWithFormat:@"%@=%@", k, dict[k]]];
+            }
+        }
+        if (hits.count > 0) {
+            QXAppendLog([NSString stringWithFormat:@"[%@] suite(%@): %@", tag, suite, [hits componentsJoinedByString:@", "]]);
+        }
+    }
+}
+
+static void SwizzledFilterUpdateAPI(id self, SEL _cmd, NSInteger mode, BOOL throughAPI, id completion) {
+    QXAppendLog([NSString stringWithFormat:@"OBSERVED QTXFilterManager updateOutboundMode:%ld throughAPI:%d", (long)mode, throughAPI]);
+    QXLogAppGroupModeKeys(@"after-filter-update");
+    if (gOrigFilterUpdateAPI) {
+        gOrigFilterUpdateAPI(self, _cmd, mode, throughAPI, completion);
+    }
+}
+
 static NSString *QXLogFilePath(void) {
     NSArray<NSString *> *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
     NSString *dir = caches.firstObject ?: NSTemporaryDirectory();
@@ -343,6 +375,11 @@ static void QXInstallTunnelHooks(void) {
                 gOutboundModeIsObject = (argType[0] == '@');
                 free(argType);
             }
+            if (strcmp(cName, "QTXFilterManager") == 0 &&
+                method_getName(updateMethod) == @selector(updateOutboundMode:throughAPI:withCompletionHandler:) &&
+                !gOrigFilterUpdateAPI) {
+                gOrigFilterUpdateAPI = (FilterUpdateAPIIMP)method_setImplementation(updateMethod, (IMP)SwizzledFilterUpdateAPI);
+            }
         }
     }
     free(classes);
@@ -358,8 +395,9 @@ static void QXInstallTunnelHooks(void) {
     for (Class c in gModeManagerClasses) {
         [names addObject:NSStringFromClass(c)];
     }
-    QXAppendLog([NSString stringWithFormat:@"QXTunnelHook v1.1.0 ready (managers=[%@], isObj=%d)",
+    QXAppendLog([NSString stringWithFormat:@"QXTunnelHook v1.1.1 ready (managers=[%@], isObj=%d)",
                  [names componentsJoinedByString:@", "], gOutboundModeIsObject]);
+    QXLogAppGroupModeKeys(@"startup");
 }
 
 %ctor {
