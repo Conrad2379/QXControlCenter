@@ -47,6 +47,7 @@ static id FindQXConfig(NSArray *configurations, BOOL debugMode) {
         NSUUID *identifier = nil;
         NSNumber *enabled = nil;
         NSNumber *onDemand = nil;
+        NSArray *onDemandRules = nil;
 
         @try { appID = [config valueForKey:@"application"]; } @catch (NSException *e) {}
         @try { name = [config valueForKey:@"name"]; } @catch (NSException *e) {}
@@ -55,18 +56,20 @@ static id FindQXConfig(NSArray *configurations, BOOL debugMode) {
             id vpn = [config valueForKey:@"VPN"];
             enabled = [vpn valueForKey:@"enabled"];
             onDemand = [vpn valueForKey:@"onDemandEnabled"];
+            onDemandRules = [vpn valueForKey:@"onDemandRules"];
             id proto = [vpn valueForKey:@"protocol"];
             providerBundle = [proto valueForKey:@"providerBundleIdentifier"];
         } @catch (NSException *e) {}
 
         if (debugMode) {
-            fprintf(stderr, "config: id=%s app=%s name=%s provider=%s enabled=%d onDemand=%d\n",
+            fprintf(stderr, "config: id=%s app=%s name=%s provider=%s enabled=%d onDemand=%d rules=%lu\n",
                     identifier.UUIDString.UTF8String ?: "(nil)",
                     appID.UTF8String ?: "(nil)",
                     name.UTF8String ?: "(nil)",
                     providerBundle.UTF8String ?: "(nil)",
                     enabled.intValue,
-                    onDemand.intValue);
+                    onDemand.intValue,
+                    (unsigned long)onDemandRules.count);
         }
 
         if (![identifier isKindOfClass:[NSUUID class]]) {
@@ -192,7 +195,6 @@ int main(int argc, const char *argv[]) {
         if ([cmd isEqualToString:@"status"] || debugMode) {
             printf("%s\n", StatusString(currentStatus).UTF8String);
         } else if (shouldStop) {
-            // Disable Connect On Demand first, otherwise nesessionmanager immediately reconnects Quantumult X
             @try {
                 id vpn = [qxConfig valueForKey:@"VPN"];
                 NSNumber *onDemand = [vpn valueForKey:@"onDemandEnabled"];
@@ -206,31 +208,49 @@ int main(int argc, const char *argv[]) {
             } @catch (NSException *e) {}
 
             p_stop(session);
-            for (int i = 0; i < 6; i++) {
+            for (int i = 0; i < 8; i++) {
                 usleep(150000);
                 currentStatus = QueryStatusSync(p_get_status, session, q);
                 if (currentStatus == 1) break;
             }
             printf("%s\n", StatusString(currentStatus).UTF8String);
         } else if (shouldStart) {
-            // Ensure VPN configuration is enabled before starting session
+            BOOL saved = NO;
             @try {
                 id vpn = [qxConfig valueForKey:@"VPN"];
                 NSNumber *enabled = [vpn valueForKey:@"enabled"];
+                NSNumber *onDemand = [vpn valueForKey:@"onDemandEnabled"];
+                NSArray *onDemandRules = [vpn valueForKey:@"onDemandRules"];
+
+                BOOL needsSave = NO;
                 if (!enabled.boolValue) {
                     [vpn setValue:@YES forKey:@"enabled"];
+                    needsSave = YES;
+                }
+                // Restore On-Demand if Quantumult X has On-Demand rules configured
+                if (onDemandRules.count > 0 && !onDemand.boolValue) {
+                    [vpn setValue:@YES forKey:@"onDemandEnabled"];
+                    needsSave = YES;
+                }
+                if (needsSave) {
                     NSError *err = SaveConfigSync(manager, qxConfig, q);
                     if (err) {
                         fprintf(stderr, "save(enable vpn) err: %s\n", err.localizedDescription.UTF8String);
+                    } else {
+                        saved = YES;
                     }
                 }
             } @catch (NSException *e) {}
 
+            if (saved) {
+                usleep(250000);
+            }
+
             p_start(session);
-            for (int i = 0; i < 6; i++) {
-                usleep(150000);
+            for (int i = 0; i < 12; i++) {
+                usleep(200000);
                 currentStatus = QueryStatusSync(p_get_status, session, q);
-                if (currentStatus == 3 || currentStatus == 2) break;
+                if (currentStatus == 3) break;
             }
             printf("%s\n", StatusString(currentStatus).UTF8String);
         }
