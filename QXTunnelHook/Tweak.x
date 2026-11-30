@@ -5,7 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-static NSString *const kQXBundlePrefix = @"com.crossutility.quantumult-x";
+static NSString *const kQXBundlePrefix    = @"com.crossutility.quantumult-x";
+static NSString *const kQXAppGroupSuite   = @"group.com.crossutility.quantumult-x";
+static NSString *const kQXOutboundModeKey = @"kQTXOutboundMode";
 
 // Darwin notification names shared with QXCCModule
 static CFStringRef const kQXCmdDirect = CFSTR("com.conrad2379.qxcc.cmd.direct");
@@ -27,61 +29,6 @@ static BOOL gOutboundModeIsObject = NO;
 typedef void (*StartTunnelIMP)(id, SEL, NSDictionary *, void (^)(NSError *));
 static StartTunnelIMP gOrigStartTunnel = NULL;
 
-typedef void (*FilterUpdateAPIIMP)(id, SEL, NSInteger, BOOL, id);
-static FilterUpdateAPIIMP gOrigFilterUpdateAPI = NULL;
-
-static NSString *QXLogFilePath(void) {
-    NSArray<NSString *> *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
-    NSString *dir = caches.firstObject ?: NSTemporaryDirectory();
-    return [dir stringByAppendingPathComponent:@"qxcc_mode.log"];
-}
-
-static void QXAppendLog(NSString *line) {
-    NSLog(@"[QXCC] %@", line);
-    @try {
-        NSString *logPath = QXLogFilePath();
-        NSString *entry = [NSString stringWithFormat:@"[%@] %@\n", [NSDate date], line];
-        NSFileManager *fm = [NSFileManager defaultManager];
-        if (![fm fileExistsAtPath:logPath]) {
-            [entry writeToFile:logPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-        } else {
-            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:logPath];
-            [fh seekToEndOfFile];
-            [fh writeData:[entry dataUsingEncoding:NSUTF8StringEncoding]];
-            [fh closeFile];
-        }
-    } @catch (NSException *e) {}
-}
-
-static void QXLogAppGroupModeKeys(NSString *tag) {
-    NSArray<NSString *> *suites = @[
-        @"group.com.crossutility.quantumult-x",
-        @"group.com.crossutility.quantumult-x.shared"
-    ];
-    for (NSString *suite in suites) {
-        NSUserDefaults *ud = [[NSUserDefaults alloc] initWithSuiteName:suite];
-        NSDictionary *dict = [ud dictionaryRepresentation];
-        NSMutableArray *hits = [NSMutableArray array];
-        for (NSString *k in dict) {
-            NSString *lk = [k lowercaseString];
-            if ([lk containsString:@"mode"] || [lk containsString:@"outbound"] || [lk containsString:@"running"]) {
-                [hits addObject:[NSString stringWithFormat:@"%@=%@", k, dict[k]]];
-            }
-        }
-        if (hits.count > 0) {
-            QXAppendLog([NSString stringWithFormat:@"[%@] suite(%@): %@", tag, suite, [hits componentsJoinedByString:@", "]]);
-        }
-    }
-}
-
-static void SwizzledFilterUpdateAPI(id self, SEL _cmd, NSInteger mode, BOOL throughAPI, id completion) {
-    QXAppendLog([NSString stringWithFormat:@"OBSERVED QTXFilterManager updateOutboundMode:%ld throughAPI:%d", (long)mode, throughAPI]);
-    QXLogAppGroupModeKeys(@"after-filter-update");
-    if (gOrigFilterUpdateAPI) {
-        gOrigFilterUpdateAPI(self, _cmd, mode, throughAPI, completion);
-    }
-}
-
 static void QXPostStateNotification(NSString *modeKey) {
     CFStringRef notif = NULL;
     if ([modeKey isEqualToString:@"direct"]) {
@@ -98,16 +45,7 @@ static void QXPostStateNotification(NSString *modeKey) {
     }
 }
 
-static NSString *QXModeKeyFromObjectValue(id val) {
-    if (![val isKindOfClass:[NSString class]]) return nil;
-    NSString *lower = [(NSString *)val lowercaseString];
-    if ([lower containsString:@"direct"]) return @"direct";
-    if ([lower containsString:@"proxy"])  return @"proxy";
-    if ([lower containsString:@"filter"] || [lower containsString:@"rule"]) return @"filter";
-    return nil;
-}
-
-// Quantumult X 1.8.1 outboundMode enum: 0 = direct (直连), 1 = proxy (全局), 2 = filter (规则)
+// Quantumult X 1.8.1 kQTXOutboundMode enum: 0 = direct (直连), 1 = proxy (全局), 2 = filter (规则)
 static NSString *QXModeKeyFromIntegerValue(NSInteger val) {
     switch (val) {
         case 0: return @"direct";
@@ -122,12 +60,6 @@ static NSInteger QXIntegerFromModeKey(NSString *modeKey) {
     if ([modeKey isEqualToString:@"proxy"])  return 1;
     if ([modeKey isEqualToString:@"filter"]) return 2;
     return 2;
-}
-
-static NSString *QXObjectStringFromModeKey(NSString *modeKey) {
-    if ([modeKey isEqualToString:@"direct"]) return @"all_direct";
-    if ([modeKey isEqualToString:@"proxy"])  return @"all_proxy";
-    return @"filter";
 }
 
 static id QXResolveInstanceForClass(Class targetCls) {
@@ -178,81 +110,55 @@ static NSArray *QXResolveAllModeManagers(void) {
 }
 
 static void QXQueryAndBroadcastCurrentMode(void) {
-    NSArray *managers = QXResolveAllModeManagers();
-    if (managers.count == 0) {
-        NSString *lastMode = [[NSUserDefaults standardUserDefaults] stringForKey:kDefaultsKeyLast];
-        if (lastMode) QXPostStateNotification(lastMode);
-        return;
-    }
-
-    // Prefer QTXFilterManager if present, otherwise first manager
-    id primary = managers.firstObject;
-    for (id m in managers) {
-        if ([NSStringFromClass([m class]) containsString:@"Filter"]) {
-            primary = m;
-            break;
+    NSUserDefaults *qxSuite = [[NSUserDefaults alloc] initWithSuiteName:kQXAppGroupSuite];
+    id rawVal = [qxSuite objectForKey:kQXOutboundModeKey];
+    if ([rawVal isKindOfClass:[NSNumber class]]) {
+        NSString *key = QXModeKeyFromIntegerValue([rawVal integerValue]);
+        if (key) {
+            QXPostStateNotification(key);
+            return;
         }
     }
 
-    SEL getSel = @selector(outboundMode);
-    if (![primary respondsToSelector:getSel]) return;
-
-    if (gOutboundModeIsObject) {
-        id val = ((id (*)(id, SEL))objc_msgSend)(primary, getSel);
-        NSString *key = QXModeKeyFromObjectValue(val);
-        if (key) QXPostStateNotification(key);
-    } else {
-        NSInteger val = ((NSInteger (*)(id, SEL))objc_msgSend)(primary, getSel);
-        NSString *key = QXModeKeyFromIntegerValue(val);
-        if (key) QXPostStateNotification(key);
+    NSArray *managers = QXResolveAllModeManagers();
+    for (id m in managers) {
+        if ([m respondsToSelector:@selector(outboundMode)] && !gOutboundModeIsObject) {
+            NSInteger val = ((NSInteger (*)(id, SEL))objc_msgSend)(m, @selector(outboundMode));
+            NSString *key = QXModeKeyFromIntegerValue(val);
+            if (key) {
+                QXPostStateNotification(key);
+                return;
+            }
+        }
     }
 }
 
 static void QXSwitchOutboundMode(NSString *modeKey) {
-    NSArray *managers = QXResolveAllModeManagers();
-    if (managers.count == 0) {
-        QXAppendLog([NSString stringWithFormat:@"Cannot switch to %@: no mode managers resolved", modeKey]);
-        return;
-    }
+    NSInteger modeInt = QXIntegerFromModeKey(modeKey);
 
+    // 1. Persist kQTXOutboundMode in Quantumult X's App Group so the main App UI icon stays in sync
+    NSUserDefaults *qxSuite = [[NSUserDefaults alloc] initWithSuiteName:kQXAppGroupSuite];
+    [qxSuite setInteger:modeInt forKey:kQXOutboundModeKey];
+    [qxSuite synchronize];
+
+    // 2. Live-switch active routing & rewrite engines inside the Tunnel extension
+    NSArray *managers = QXResolveAllModeManagers();
     SEL updateAPISel = @selector(updateOutboundMode:throughAPI:withCompletionHandler:);
     SEL updateSel    = @selector(updateOutboundMode:withCompletionHandler:);
     SEL setSel       = @selector(setOutboundMode:);
 
     dispatch_async(dispatch_get_main_queue(), ^{
         for (id mgr in managers) {
-            NSString *clsName = NSStringFromClass([mgr class]);
             void (^completion)(id) = ^(id result) {
-                QXAppendLog([NSString stringWithFormat:@"[%@] updateOutboundMode(%@) done", clsName, modeKey]);
                 QXPostStateNotification(modeKey);
             };
 
             if ([mgr respondsToSelector:updateAPISel]) {
-                if (gOutboundModeIsObject) {
-                    NSString *modeStr = QXObjectStringFromModeKey(modeKey);
-                    QXAppendLog([NSString stringWithFormat:@"Calling [%@ updateOutboundMode:@\"%@\" throughAPI:YES]", clsName, modeStr]);
-                    ((void (*)(id, SEL, id, BOOL, id))objc_msgSend)(mgr, updateAPISel, modeStr, YES, completion);
-                } else {
-                    NSInteger modeInt = QXIntegerFromModeKey(modeKey);
-                    QXAppendLog([NSString stringWithFormat:@"Calling [%@ updateOutboundMode:%ld throughAPI:YES]", clsName, (long)modeInt]);
-                    ((void (*)(id, SEL, NSInteger, BOOL, id))objc_msgSend)(mgr, updateAPISel, modeInt, YES, completion);
-                }
+                ((void (*)(id, SEL, NSInteger, BOOL, id))objc_msgSend)(mgr, updateAPISel, modeInt, YES, completion);
             } else if ([mgr respondsToSelector:updateSel]) {
-                if (gOutboundModeIsObject) {
-                    NSString *modeStr = QXObjectStringFromModeKey(modeKey);
-                    QXAppendLog([NSString stringWithFormat:@"Calling [%@ updateOutboundMode:@\"%@\"]", clsName, modeStr]);
-                    ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, updateSel, modeStr, completion);
-                } else {
-                    NSInteger modeInt = QXIntegerFromModeKey(modeKey);
-                    QXAppendLog([NSString stringWithFormat:@"Calling [%@ updateOutboundMode:%ld]", clsName, (long)modeInt]);
-                    ((void (*)(id, SEL, NSInteger, id))objc_msgSend)(mgr, updateSel, modeInt, completion);
-                }
+                ((void (*)(id, SEL, NSInteger, id))objc_msgSend)(mgr, updateSel, modeInt, completion);
             } else if ([mgr respondsToSelector:setSel]) {
-                if (gOutboundModeIsObject) {
-                    ((void (*)(id, SEL, id))objc_msgSend)(mgr, setSel, QXObjectStringFromModeKey(modeKey));
-                } else {
-                    ((void (*)(id, SEL, NSInteger))objc_msgSend)(mgr, setSel, QXIntegerFromModeKey(modeKey));
-                }
+                ((void (*)(id, SEL, NSInteger))objc_msgSend)(mgr, setSel, modeInt);
             }
         }
         QXPostStateNotification(modeKey);
@@ -320,7 +226,6 @@ static void SwizzledStartTunnel(id self, SEL _cmd, NSDictionary *options, void (
     }
 
     void (^wrappedCompletion)(NSError *) = ^(NSError *error) {
-        QXAppendLog([NSString stringWithFormat:@"startTunnel completion error=%@", error ?: @"nil (SUCCESS)"]);
         if (!error) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 QXQueryAndBroadcastCurrentMode();
@@ -375,11 +280,6 @@ static void QXInstallTunnelHooks(void) {
                 gOutboundModeIsObject = (argType[0] == '@');
                 free(argType);
             }
-            if (strcmp(cName, "QTXFilterManager") == 0 &&
-                method_getName(updateMethod) == @selector(updateOutboundMode:throughAPI:withCompletionHandler:) &&
-                !gOrigFilterUpdateAPI) {
-                gOrigFilterUpdateAPI = (FilterUpdateAPIIMP)method_setImplementation(updateMethod, (IMP)SwizzledFilterUpdateAPI);
-            }
         }
     }
     free(classes);
@@ -390,14 +290,6 @@ static void QXInstallTunnelHooks(void) {
             gOrigStartTunnel = (StartTunnelIMP)method_setImplementation(startMethod, (IMP)SwizzledStartTunnel);
         }
     }
-
-    NSMutableArray<NSString *> *names = [NSMutableArray array];
-    for (Class c in gModeManagerClasses) {
-        [names addObject:NSStringFromClass(c)];
-    }
-    QXAppendLog([NSString stringWithFormat:@"QXTunnelHook v1.1.1 ready (managers=[%@], isObj=%d)",
-                 [names componentsJoinedByString:@", "], gOutboundModeIsObject]);
-    QXLogAppGroupModeKeys(@"startup");
 }
 
 %ctor {
