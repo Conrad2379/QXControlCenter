@@ -30,6 +30,29 @@ static StartTunnelIMP gOrigStartTunnel = NULL;
 typedef void (*FilterUpdateAPIIMP)(id, SEL, NSInteger, BOOL, id);
 static FilterUpdateAPIIMP gOrigFilterUpdateAPI = NULL;
 
+static NSString *QXLogFilePath(void) {
+    NSArray<NSString *> *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+    NSString *dir = caches.firstObject ?: NSTemporaryDirectory();
+    return [dir stringByAppendingPathComponent:@"qxcc_mode.log"];
+}
+
+static void QXAppendLog(NSString *line) {
+    NSLog(@"[QXCC] %@", line);
+    @try {
+        NSString *logPath = QXLogFilePath();
+        NSString *entry = [NSString stringWithFormat:@"[%@] %@\n", [NSDate date], line];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        if (![fm fileExistsAtPath:logPath]) {
+            [entry writeToFile:logPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        } else {
+            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:logPath];
+            [fh seekToEndOfFile];
+            [fh writeData:[entry dataUsingEncoding:NSUTF8StringEncoding]];
+            [fh closeFile];
+        }
+    } @catch (NSException *e) {}
+}
+
 static void QXLogAppGroupModeKeys(NSString *tag) {
     NSArray<NSString *> *suites = @[
         @"group.com.crossutility.quantumult-x",
@@ -57,29 +80,6 @@ static void SwizzledFilterUpdateAPI(id self, SEL _cmd, NSInteger mode, BOOL thro
     if (gOrigFilterUpdateAPI) {
         gOrigFilterUpdateAPI(self, _cmd, mode, throughAPI, completion);
     }
-}
-
-static NSString *QXLogFilePath(void) {
-    NSArray<NSString *> *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
-    NSString *dir = caches.firstObject ?: NSTemporaryDirectory();
-    return [dir stringByAppendingPathComponent:@"qxcc_mode.log"];
-}
-
-static void QXAppendLog(NSString *line) {
-    NSLog(@"[QXCC] %@", line);
-    @try {
-        NSString *logPath = QXLogFilePath();
-        NSString *entry = [NSString stringWithFormat:@"[%@] %@\n", [NSDate date], line];
-        NSFileManager *fm = [NSFileManager defaultManager];
-        if (![fm fileExistsAtPath:logPath]) {
-            [entry writeToFile:logPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-        } else {
-            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:logPath];
-            [fh seekToEndOfFile];
-            [fh writeData:[entry dataUsingEncoding:NSUTF8StringEncoding]];
-            [fh closeFile];
-        }
-    } @catch (NSException *e) {}
 }
 
 static void QXPostStateNotification(NSString *modeKey) {
