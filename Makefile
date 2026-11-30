@@ -7,5 +7,6 @@ include $(THEOS)/makefiles/common.mk
 
 SUBPROJECTS += QXCCModule
 SUBPROJECTS += QXTunnelHook
+SUBPROJECTS += qxctl
 
 include $(THEOS_MAKE_PATH)/aggregate.mk
