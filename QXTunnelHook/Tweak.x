@@ -21,16 +21,11 @@ static NSString *const kDefaultsKeyLast         = @"qxcc_last_mode";
 static NSString *const kDefaultsKeyStartOptions = @"qxcc_saved_start_options";
 
 static __weak NEPacketTunnelProvider *gActiveTunnelProvider = nil;
-static __weak id gModeManager = nil;
-static Class gModeManagerClass = Nil;
+static NSMutableArray<Class> *gModeManagerClasses = nil;
 static BOOL gOutboundModeIsObject = NO;
 
 typedef void (*StartTunnelIMP)(id, SEL, NSDictionary *, void (^)(NSError *));
 static StartTunnelIMP gOrigStartTunnel = NULL;
-
-typedef void (*UpdateModeObjIMP)(id, SEL, id, id);
-typedef void (*UpdateModeIntIMP)(id, SEL, NSInteger, id);
-static IMP gOrigUpdateMode = NULL;
 
 static NSString *QXLogFilePath(void) {
     NSArray<NSString *> *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
@@ -80,20 +75,21 @@ static NSString *QXModeKeyFromObjectValue(id val) {
     return nil;
 }
 
+// Quantumult X 1.8.1 outboundMode enum: 0 = direct (直连), 1 = proxy (全局), 2 = filter (规则)
 static NSString *QXModeKeyFromIntegerValue(NSInteger val) {
     switch (val) {
-        case 0: return @"filter";
+        case 0: return @"direct";
         case 1: return @"proxy";
-        case 2: return @"direct";
+        case 2: return @"filter";
         default: return nil;
     }
 }
 
 static NSInteger QXIntegerFromModeKey(NSString *modeKey) {
-    if ([modeKey isEqualToString:@"filter"]) return 0;
+    if ([modeKey isEqualToString:@"direct"]) return 0;
     if ([modeKey isEqualToString:@"proxy"])  return 1;
-    if ([modeKey isEqualToString:@"direct"]) return 2;
-    return 0;
+    if ([modeKey isEqualToString:@"filter"]) return 2;
+    return 2;
 }
 
 static NSString *QXObjectStringFromModeKey(NSString *modeKey) {
@@ -102,28 +98,20 @@ static NSString *QXObjectStringFromModeKey(NSString *modeKey) {
     return @"filter";
 }
 
-static id QXResolveModeManager(void) {
-    if (gModeManager) return gModeManager;
+static id QXResolveInstanceForClass(Class targetCls) {
+    if (!targetCls) return nil;
 
-    // 1. Try common singleton selectors on gModeManagerClass
-    if (gModeManagerClass) {
-        NSArray<NSString *> *singletons = @[@"sharedManager", @"sharedInstance", @"defaultManager", @"shared", @"manager"];
-        for (NSString *selStr in singletons) {
-            SEL sel = NSSelectorFromString(selStr);
-            if ([gModeManagerClass respondsToSelector:sel]) {
-                id obj = ((id (*)(id, SEL))objc_msgSend)(gModeManagerClass, sel);
-                if (obj) {
-                    gModeManager = obj;
-                    QXAppendLog([NSString stringWithFormat:@"Resolved mode manager via +[%@ %@]", NSStringFromClass(gModeManagerClass), selStr]);
-                    return gModeManager;
-                }
-            }
+    NSArray<NSString *> *singletons = @[@"sharedManager", @"sharedInstance", @"defaultManager", @"shared", @"manager"];
+    for (NSString *selStr in singletons) {
+        SEL sel = NSSelectorFromString(selStr);
+        if ([targetCls respondsToSelector:sel]) {
+            id obj = ((id (*)(id, SEL))objc_msgSend)(targetCls, sel);
+            if (obj) return obj;
         }
     }
 
-    // 2. Scan ivars of gActiveTunnelProvider for an instance of gModeManagerClass
     NEPacketTunnelProvider *provider = gActiveTunnelProvider;
-    if (provider && gModeManagerClass) {
+    if (provider) {
         Class cls = [provider class];
         while (cls && cls != [NSObject class]) {
             unsigned int count = 0;
@@ -132,12 +120,9 @@ static id QXResolveModeManager(void) {
                 const char *type = ivar_getTypeEncoding(ivars[i]);
                 if (type && type[0] == '@') {
                     id val = object_getIvar(provider, ivars[i]);
-                    if (val && [val isKindOfClass:gModeManagerClass]) {
-                        gModeManager = val;
-                        QXAppendLog([NSString stringWithFormat:@"Resolved mode manager via provider ivar %s (%@)",
-                                     ivar_getName(ivars[i]), NSStringFromClass([val class])]);
+                    if (val && [val isKindOfClass:targetCls]) {
                         free(ivars);
-                        return gModeManager;
+                        return val;
                     }
                 }
             }
@@ -149,70 +134,96 @@ static id QXResolveModeManager(void) {
     return nil;
 }
 
+static NSArray *QXResolveAllModeManagers(void) {
+    NSMutableArray *managers = [NSMutableArray array];
+    for (Class cls in gModeManagerClasses) {
+        id inst = QXResolveInstanceForClass(cls);
+        if (inst && ![managers containsObject:inst]) {
+            [managers addObject:inst];
+        }
+    }
+    return managers;
+}
+
 static void QXQueryAndBroadcastCurrentMode(void) {
-    id mgr = QXResolveModeManager();
-    if (!mgr) {
+    NSArray *managers = QXResolveAllModeManagers();
+    if (managers.count == 0) {
         NSString *lastMode = [[NSUserDefaults standardUserDefaults] stringForKey:kDefaultsKeyLast];
         if (lastMode) QXPostStateNotification(lastMode);
         return;
     }
 
+    // Prefer QTXFilterManager if present, otherwise first manager
+    id primary = managers.firstObject;
+    for (id m in managers) {
+        if ([NSStringFromClass([m class]) containsString:@"Filter"]) {
+            primary = m;
+            break;
+        }
+    }
+
     SEL getSel = @selector(outboundMode);
-    if (![mgr respondsToSelector:getSel]) return;
+    if (![primary respondsToSelector:getSel]) return;
 
     if (gOutboundModeIsObject) {
-        id val = ((id (*)(id, SEL))objc_msgSend)(mgr, getSel);
-        QXAppendLog([NSString stringWithFormat:@"Current outboundMode (obj) = %@", val]);
+        id val = ((id (*)(id, SEL))objc_msgSend)(primary, getSel);
         NSString *key = QXModeKeyFromObjectValue(val);
         if (key) QXPostStateNotification(key);
     } else {
-        NSInteger val = ((NSInteger (*)(id, SEL))objc_msgSend)(mgr, getSel);
-        QXAppendLog([NSString stringWithFormat:@"Current outboundMode (int) = %ld", (long)val]);
+        NSInteger val = ((NSInteger (*)(id, SEL))objc_msgSend)(primary, getSel);
         NSString *key = QXModeKeyFromIntegerValue(val);
         if (key) QXPostStateNotification(key);
     }
 }
 
 static void QXSwitchOutboundMode(NSString *modeKey) {
-    id mgr = QXResolveModeManager();
-    if (!mgr) {
-        QXAppendLog([NSString stringWithFormat:@"Cannot switch to %@: mode manager instance not found (class=%@)",
-                     modeKey, NSStringFromClass(gModeManagerClass)]);
+    NSArray *managers = QXResolveAllModeManagers();
+    if (managers.count == 0) {
+        QXAppendLog([NSString stringWithFormat:@"Cannot switch to %@: no mode managers resolved", modeKey]);
         return;
     }
 
-    SEL updateSel = @selector(updateOutboundMode:withCompletionHandler:);
-    SEL setSel = @selector(setOutboundMode:);
+    SEL updateAPISel = @selector(updateOutboundMode:throughAPI:withCompletionHandler:);
+    SEL updateSel    = @selector(updateOutboundMode:withCompletionHandler:);
+    SEL setSel       = @selector(setOutboundMode:);
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([mgr respondsToSelector:updateSel]) {
+        for (id mgr in managers) {
+            NSString *clsName = NSStringFromClass([mgr class]);
             void (^completion)(id) = ^(id result) {
-                QXAppendLog([NSString stringWithFormat:@"updateOutboundMode(%@) completed", modeKey]);
+                QXAppendLog([NSString stringWithFormat:@"[%@] updateOutboundMode(%@) done", clsName, modeKey]);
                 QXPostStateNotification(modeKey);
             };
 
-            if (gOutboundModeIsObject) {
-                NSString *modeStr = QXObjectStringFromModeKey(modeKey);
-                QXAppendLog([NSString stringWithFormat:@"Calling [%@ updateOutboundMode:@\"%@\" withCompletionHandler:]",
-                             NSStringFromClass([mgr class]), modeStr]);
-                ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, updateSel, modeStr, completion);
-            } else {
-                NSInteger modeInt = QXIntegerFromModeKey(modeKey);
-                QXAppendLog([NSString stringWithFormat:@"Calling [%@ updateOutboundMode:%ld withCompletionHandler:]",
-                             NSStringFromClass([mgr class]), (long)modeInt]);
-                ((void (*)(id, SEL, NSInteger, id))objc_msgSend)(mgr, updateSel, modeInt, completion);
+            if ([mgr respondsToSelector:updateAPISel]) {
+                if (gOutboundModeIsObject) {
+                    NSString *modeStr = QXObjectStringFromModeKey(modeKey);
+                    QXAppendLog([NSString stringWithFormat:@"Calling [%@ updateOutboundMode:@\"%@\" throughAPI:YES]", clsName, modeStr]);
+                    ((void (*)(id, SEL, id, BOOL, id))objc_msgSend)(mgr, updateAPISel, modeStr, YES, completion);
+                } else {
+                    NSInteger modeInt = QXIntegerFromModeKey(modeKey);
+                    QXAppendLog([NSString stringWithFormat:@"Calling [%@ updateOutboundMode:%ld throughAPI:YES]", clsName, (long)modeInt]);
+                    ((void (*)(id, SEL, NSInteger, BOOL, id))objc_msgSend)(mgr, updateAPISel, modeInt, YES, completion);
+                }
+            } else if ([mgr respondsToSelector:updateSel]) {
+                if (gOutboundModeIsObject) {
+                    NSString *modeStr = QXObjectStringFromModeKey(modeKey);
+                    QXAppendLog([NSString stringWithFormat:@"Calling [%@ updateOutboundMode:@\"%@\"]", clsName, modeStr]);
+                    ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, updateSel, modeStr, completion);
+                } else {
+                    NSInteger modeInt = QXIntegerFromModeKey(modeKey);
+                    QXAppendLog([NSString stringWithFormat:@"Calling [%@ updateOutboundMode:%ld]", clsName, (long)modeInt]);
+                    ((void (*)(id, SEL, NSInteger, id))objc_msgSend)(mgr, updateSel, modeInt, completion);
+                }
+            } else if ([mgr respondsToSelector:setSel]) {
+                if (gOutboundModeIsObject) {
+                    ((void (*)(id, SEL, id))objc_msgSend)(mgr, setSel, QXObjectStringFromModeKey(modeKey));
+                } else {
+                    ((void (*)(id, SEL, NSInteger))objc_msgSend)(mgr, setSel, QXIntegerFromModeKey(modeKey));
+                }
             }
-            QXPostStateNotification(modeKey);
-        } else if ([mgr respondsToSelector:setSel]) {
-            if (gOutboundModeIsObject) {
-                NSString *modeStr = QXObjectStringFromModeKey(modeKey);
-                ((void (*)(id, SEL, id))objc_msgSend)(mgr, setSel, modeStr);
-            } else {
-                NSInteger modeInt = QXIntegerFromModeKey(modeKey);
-                ((void (*)(id, SEL, NSInteger))objc_msgSend)(mgr, setSel, modeInt);
-            }
-            QXPostStateNotification(modeKey);
         }
+        QXPostStateNotification(modeKey);
     });
 }
 
@@ -231,26 +242,6 @@ static void QXDarwinCmdCallback(CFNotificationCenterRef center,
         QXSwitchOutboundMode(@"filter");
     } else if (CFEqual(name, kQXCmdQuery)) {
         QXQueryAndBroadcastCurrentMode();
-    }
-}
-
-static void SwizzledUpdateModeObj(id self, SEL _cmd, id mode, id completion) {
-    gModeManager = self;
-    QXAppendLog([NSString stringWithFormat:@"Observed updateOutboundMode(obj)=%@ on %@", mode, NSStringFromClass([self class])]);
-    NSString *key = QXModeKeyFromObjectValue(mode);
-    if (key) QXPostStateNotification(key);
-    if (gOrigUpdateMode) {
-        ((UpdateModeObjIMP)gOrigUpdateMode)(self, _cmd, mode, completion);
-    }
-}
-
-static void SwizzledUpdateModeInt(id self, SEL _cmd, NSInteger mode, id completion) {
-    gModeManager = self;
-    QXAppendLog([NSString stringWithFormat:@"Observed updateOutboundMode(int)=%ld on %@", (long)mode, NSStringFromClass([self class])]);
-    NSString *key = QXModeKeyFromIntegerValue(mode);
-    if (key) QXPostStateNotification(key);
-    if (gOrigUpdateMode) {
-        ((UpdateModeIntIMP)gOrigUpdateMode)(self, _cmd, mode, completion);
     }
 }
 
@@ -314,6 +305,8 @@ static void SwizzledStartTunnel(id self, SEL _cmd, NSDictionary *options, void (
 }
 
 static void QXInstallTunnelHooks(void) {
+    gModeManagerClasses = [NSMutableArray array];
+
     int numClasses = objc_getClassList(NULL, 0);
     if (numClasses <= 0) return;
 
@@ -334,7 +327,9 @@ static void QXInstallTunnelHooks(void) {
         Method *ownMethods = class_copyMethodList(cls, &mCount);
         Method updateMethod = NULL;
         for (unsigned int j = 0; j < mCount; j++) {
-            if (method_getName(ownMethods[j]) == @selector(updateOutboundMode:withCompletionHandler:)) {
+            SEL sel = method_getName(ownMethods[j]);
+            if (sel == @selector(updateOutboundMode:throughAPI:withCompletionHandler:) ||
+                sel == @selector(updateOutboundMode:withCompletionHandler:)) {
                 updateMethod = ownMethods[j];
                 break;
             }
@@ -342,19 +337,12 @@ static void QXInstallTunnelHooks(void) {
         free(ownMethods);
 
         if (updateMethod) {
-            gModeManagerClass = cls;
+            [gModeManagerClasses addObject:cls];
             char *argType = method_copyArgumentType(updateMethod, 2);
             if (argType) {
                 gOutboundModeIsObject = (argType[0] == '@');
-                QXAppendLog([NSString stringWithFormat:@"Found mode manager class %s, updateOutboundMode arg2=%s (isObj=%d)",
-                             cName, argType, gOutboundModeIsObject]);
                 free(argType);
             }
-            if (!gOrigUpdateMode) {
-                IMP replacement = gOutboundModeIsObject ? (IMP)SwizzledUpdateModeObj : (IMP)SwizzledUpdateModeInt;
-                gOrigUpdateMode = method_setImplementation(updateMethod, replacement);
-            }
-            break;
         }
     }
     free(classes);
@@ -366,8 +354,12 @@ static void QXInstallTunnelHooks(void) {
         }
     }
 
-    QXAppendLog([NSString stringWithFormat:@"QXTunnelHook v1.0.9 ready (tunnel=%@, modeMgr=%@)",
-                 NSStringFromClass(tunnelCls), NSStringFromClass(gModeManagerClass)]);
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (Class c in gModeManagerClasses) {
+        [names addObject:NSStringFromClass(c)];
+    }
+    QXAppendLog([NSString stringWithFormat:@"QXTunnelHook v1.1.0 ready (managers=[%@], isObj=%d)",
+                 [names componentsJoinedByString:@", "], gOutboundModeIsObject]);
 }
 
 %ctor {

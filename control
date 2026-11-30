@@ -1,6 +1,6 @@
 Package: com.conrad2379.qxcc
 Name: QXControlCenter
-Version: 1.0.9
+Version: 1.1.0
 Architecture: iphoneos-arm
 Description: 1x4 Control Center module for Quantumult X (Toggle / Direct / Global / Rule) without opening the app. Built for iOS 17 Dopamine RootHide.
 Maintainer: Conrad2379
