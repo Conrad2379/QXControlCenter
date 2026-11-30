@@ -3,6 +3,7 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #include <stdlib.h>
+#include <string.h>
 
 static NSString *const kQXBundlePrefix = @"com.crossutility.quantumult-x";
 
@@ -324,35 +325,36 @@ static void QXInstallTunnelHooks(void) {
 
     for (int i = 0; i < numClasses; i++) {
         Class cls = classes[i];
-        Method updateMethod = class_getInstanceMethod(cls, @selector(updateOutboundMode:withCompletionHandler:));
-        if (updateMethod) {
-            // Make sure this class actually implements it (not just inherited from NSObject)
-            unsigned int mCount = 0;
-            Method *ownMethods = class_copyMethodList(cls, &mCount);
-            BOOL ownsMethod = NO;
-            for (unsigned int j = 0; j < mCount; j++) {
-                if (method_getName(ownMethods[j]) == @selector(updateOutboundMode:withCompletionHandler:)) {
-                    ownsMethod = YES;
-                    break;
-                }
-            }
-            free(ownMethods);
+        const char *cName = class_getName(cls);
+        if (!cName || strncmp(cName, "QTX", 3) != 0) {
+            continue;
+        }
 
-            if (ownsMethod) {
-                gModeManagerClass = cls;
-                char *argType = method_copyArgumentType(updateMethod, 2);
-                if (argType) {
-                    gOutboundModeIsObject = (argType[0] == '@');
-                    QXAppendLog([NSString stringWithFormat:@"Found mode manager class %@, updateOutboundMode arg2=%s (isObj=%d)",
-                                 NSStringFromClass(cls), argType, gOutboundModeIsObject]);
-                    free(argType);
-                }
-                if (!gOrigUpdateMode) {
-                    IMP replacement = gOutboundModeIsObject ? (IMP)SwizzledUpdateModeObj : (IMP)SwizzledUpdateModeInt;
-                    gOrigUpdateMode = method_setImplementation(updateMethod, replacement);
-                }
+        unsigned int mCount = 0;
+        Method *ownMethods = class_copyMethodList(cls, &mCount);
+        Method updateMethod = NULL;
+        for (unsigned int j = 0; j < mCount; j++) {
+            if (method_getName(ownMethods[j]) == @selector(updateOutboundMode:withCompletionHandler:)) {
+                updateMethod = ownMethods[j];
                 break;
             }
+        }
+        free(ownMethods);
+
+        if (updateMethod) {
+            gModeManagerClass = cls;
+            char *argType = method_copyArgumentType(updateMethod, 2);
+            if (argType) {
+                gOutboundModeIsObject = (argType[0] == '@');
+                QXAppendLog([NSString stringWithFormat:@"Found mode manager class %s, updateOutboundMode arg2=%s (isObj=%d)",
+                             cName, argType, gOutboundModeIsObject]);
+                free(argType);
+            }
+            if (!gOrigUpdateMode) {
+                IMP replacement = gOutboundModeIsObject ? (IMP)SwizzledUpdateModeObj : (IMP)SwizzledUpdateModeInt;
+                gOrigUpdateMode = method_setImplementation(updateMethod, replacement);
+            }
+            break;
         }
     }
     free(classes);
@@ -364,7 +366,7 @@ static void QXInstallTunnelHooks(void) {
         }
     }
 
-    QXAppendLog([NSString stringWithFormat:@"QXTunnelHook v1.0.8 ready (tunnel=%@, modeMgr=%@)",
+    QXAppendLog([NSString stringWithFormat:@"QXTunnelHook v1.0.9 ready (tunnel=%@, modeMgr=%@)",
                  NSStringFromClass(tunnelCls), NSStringFromClass(gModeManagerClass)]);
 }
 
