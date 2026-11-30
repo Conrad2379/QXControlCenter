@@ -1,24 +1,37 @@
 #import "QXCCContentViewController.h"
 #import "QXVPNManager.h"
+#import <QuartzCore/QuartzCore.h>
 
 @interface QXCCActionButton : UIButton
 @property (nonatomic, strong) UIImageView *iconView;
 @property (nonatomic, strong) UILabel *captionLabel;
-@property (nonatomic, strong) UIColor *activeAccentColor;
+@property (nonatomic, strong) CAGradientLayer *activeGradientLayer;
+@property (nonatomic, copy) NSArray<UIColor *> *activeGradientColors;
 @property (nonatomic, assign) BOOL qxActive;
-- (instancetype)initWithTitle:(NSString *)title symbolName:(NSString *)symbolName accentColor:(UIColor *)accentColor;
+- (instancetype)initWithTitle:(NSString *)title
+                   symbolName:(NSString *)symbolName
+               gradientColors:(NSArray<UIColor *> *)gradientColors;
 @end
 
 @implementation QXCCActionButton
 
-- (instancetype)initWithTitle:(NSString *)title symbolName:(NSString *)symbolName accentColor:(UIColor *)accentColor {
+- (instancetype)initWithTitle:(NSString *)title
+                   symbolName:(NSString *)symbolName
+               gradientColors:(NSArray<UIColor *> *)gradientColors {
     self = [super initWithFrame:CGRectZero];
     if (self) {
-        _activeAccentColor = accentColor;
+        _activeGradientColors = [gradientColors copy];
         self.layer.cornerRadius = 14.0;
         self.layer.cornerCurve = kCACornerCurveContinuous;
         self.clipsToBounds = YES;
         self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+
+        _activeGradientLayer = [CAGradientLayer layer];
+        _activeGradientLayer.startPoint = CGPointMake(0.0, 0.0);
+        _activeGradientLayer.endPoint = CGPointMake(1.0, 1.0);
+        _activeGradientLayer.opacity = 0.0;
+        [self.layer insertSublayer:_activeGradientLayer atIndex:0];
+        [self _applyGradientColors];
 
         UIImageSymbolConfiguration *symConfig = [UIImageSymbolConfiguration configurationWithPointSize:18.0
                                                                                                 weight:UIImageSymbolWeightSemibold];
@@ -54,6 +67,27 @@
     return self;
 }
 
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.activeGradientLayer.frame = self.bounds;
+    [CATransaction commit];
+}
+
+- (void)setActiveGradientColors:(NSArray<UIColor *> *)activeGradientColors {
+    _activeGradientColors = [activeGradientColors copy];
+    [self _applyGradientColors];
+}
+
+- (void)_applyGradientColors {
+    NSMutableArray *cgColors = [NSMutableArray arrayWithCapacity:self.activeGradientColors.count];
+    for (UIColor *c in self.activeGradientColors) {
+        [cgColors addObject:(id)c.CGColor];
+    }
+    self.activeGradientLayer.colors = cgColors;
+}
+
 - (void)setQxActive:(BOOL)qxActive {
     _qxActive = qxActive;
     [self _updateVisualStateAnimated:YES];
@@ -70,10 +104,12 @@
 - (void)_updateVisualStateAnimated:(BOOL)animated {
     void (^changes)(void) = ^{
         if (self.qxActive) {
-            self.backgroundColor = [self.activeAccentColor colorWithAlphaComponent:0.88];
+            self.activeGradientLayer.opacity = 0.92;
+            self.backgroundColor = [UIColor clearColor];
             self.iconView.tintColor = [UIColor whiteColor];
             self.captionLabel.textColor = [UIColor whiteColor];
         } else {
+            self.activeGradientLayer.opacity = 0.0;
             self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
             self.iconView.tintColor = [UIColor colorWithWhite:1.0 alpha:0.88];
             self.captionLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.78];
@@ -88,6 +124,10 @@
 }
 
 @end
+
+static UIColor *QXRGB(CGFloat r, CGFloat g, CGFloat b) {
+    return [UIColor colorWithRed:r / 255.0 green:g / 255.0 blue:b / 255.0 alpha:1.0];
+}
 
 @interface QXCCContentViewController ()
 @property (nonatomic, strong) UIStackView *stackView;
@@ -106,18 +146,27 @@
     self.view.backgroundColor = [UIColor clearColor];
     self.haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
 
+    // 开关：蓝色
+    NSArray<UIColor *> *powerColors = @[QXRGB(10, 132, 255), QXRGB(0, 102, 230)];
+    // 直连：黄色（对应 QX 右下角黄色风车）
+    NSArray<UIColor *> *directColors = @[QXRGB(255, 196, 0), QXRGB(235, 148, 0)];
+    // 全局：蓝绿色（对应 QX 右下角青蓝风车）
+    NSArray<UIColor *> *globalColors = @[QXRGB(38, 208, 232), QXRGB(0, 147, 209)];
+    // 规则：红 + 黄 + 青蓝三色炫彩（对应 QX 右下角彩色风车）
+    NSArray<UIColor *> *ruleColors = @[QXRGB(245, 34, 65), QXRGB(255, 178, 0), QXRGB(24, 196, 235)];
+
     self.powerButton = [[QXCCActionButton alloc] initWithTitle:@"开关"
                                                     symbolName:@"power"
-                                                   accentColor:[UIColor systemTealColor]];
+                                                gradientColors:powerColors];
     self.directButton = [[QXCCActionButton alloc] initWithTitle:@"直连"
                                                      symbolName:@"arrow.up.right"
-                                                    accentColor:[UIColor systemGreenColor]];
+                                                 gradientColors:directColors];
     self.globalButton = [[QXCCActionButton alloc] initWithTitle:@"全局"
                                                      symbolName:@"globe"
-                                                    accentColor:[UIColor systemOrangeColor]];
+                                                 gradientColors:globalColors];
     self.ruleButton = [[QXCCActionButton alloc] initWithTitle:@"规则"
                                                    symbolName:@"line.3.horizontal.decrease.circle"
-                                                  accentColor:[UIColor systemBlueColor]];
+                                               gradientColors:ruleColors];
 
     [self.powerButton addTarget:self action:@selector(_powerTapped) forControlEvents:UIControlEventTouchUpInside];
     [self.directButton addTarget:self action:@selector(_directTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -218,15 +267,14 @@
     BOOL isConnecting = (status == QXVPNStatusConnecting || status == QXVPNStatusReasserting);
 
     if (isConnecting) {
-        self.powerButton.activeAccentColor = [UIColor systemYellowColor];
+        self.powerButton.activeGradientColors = @[QXRGB(80, 175, 255), QXRGB(30, 130, 245)];
         self.powerButton.captionLabel.text = @"连接中";
         self.powerButton.qxActive = YES;
     } else if (isConnected) {
-        self.powerButton.activeAccentColor = [UIColor systemTealColor];
+        self.powerButton.activeGradientColors = @[QXRGB(10, 132, 255), QXRGB(0, 102, 230)];
         self.powerButton.captionLabel.text = @"已开启";
         self.powerButton.qxActive = YES;
     } else {
-        self.powerButton.activeAccentColor = [UIColor systemTealColor];
         self.powerButton.captionLabel.text = @"开关";
         self.powerButton.qxActive = NO;
     }
