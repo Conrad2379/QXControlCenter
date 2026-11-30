@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh_CN</string>
+	<key>CFBundleDisplayName</key>
+	<string>Quantumult X</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.conrad2379.qxccmodule</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>QXCCModule</string>
+	<key>CFBundlePackageType</key>
+	<string>BNDL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>NSPrincipalClass</key>
+	<string>QXCCModule</string>
+	<key>CCAssociatedBundleIdentifier</key>
+	<string>com.crossutility.quantumult-x</string>
+	<key>CCSModuleSize</key>
+	<dict>
+		<key>Portrait</key>
+		<dict>
+			<key>Width</key>
+			<integer>4</integer>
+			<key>Height</key>
+			<integer>1</integer>
+		</dict>
+		<key>Landscape</key>
+		<dict>
+			<key>Width</key>
+			<integer>4</integer>
+			<key>Height</key>
+			<integer>1</integer>
+		</dict>
+	</dict>
+</dict>
+</plist>
