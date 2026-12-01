@@ -6,19 +6,16 @@
 @property (nonatomic, strong) UIView *circleView;
 @property (nonatomic, strong) CAGradientLayer *activeGradientLayer;
 @property (nonatomic, strong) UIImageView *iconView;
-@property (nonatomic, strong) UILabel *captionLabel;
 @property (nonatomic, copy) NSArray<UIColor *> *activeGradientColors;
 @property (nonatomic, assign) BOOL qxActive;
-- (instancetype)initWithTitle:(NSString *)title
-                   symbolName:(NSString *)symbolName
-               gradientColors:(NSArray<UIColor *> *)gradientColors;
+- (instancetype)initWithSymbolName:(NSString *)symbolName
+                    gradientColors:(NSArray<UIColor *> *)gradientColors;
 @end
 
 @implementation QXCCCircleButton
 
-- (instancetype)initWithTitle:(NSString *)title
-                   symbolName:(NSString *)symbolName
-               gradientColors:(NSArray<UIColor *> *)gradientColors {
+- (instancetype)initWithSymbolName:(NSString *)symbolName
+                    gradientColors:(NSArray<UIColor *> *)gradientColors {
     self = [super initWithFrame:CGRectZero];
     if (self) {
         _activeGradientColors = [gradientColors copy];
@@ -27,7 +24,7 @@
         _circleView = [[UIView alloc] initWithFrame:CGRectZero];
         _circleView.userInteractionEnabled = NO;
         _circleView.clipsToBounds = YES;
-        _circleView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.13];
+        _circleView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
         _circleView.layer.borderWidth = 0.5;
         _circleView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
         [self addSubview:_circleView];
@@ -39,7 +36,8 @@
         [_circleView.layer insertSublayer:_activeGradientLayer atIndex:0];
         [self _applyGradientColors];
 
-        UIImageSymbolConfiguration *symConfig = [UIImageSymbolConfiguration configurationWithPointSize:18.5
+        // Match Apple's native CCUIRoundButton (Cellular / Wi-Fi / Bluetooth) glyph weight & size
+        UIImageSymbolConfiguration *symConfig = [UIImageSymbolConfiguration configurationWithPointSize:25.0
                                                                                                 weight:UIImageSymbolWeightSemibold];
         UIImage *icon = [UIImage systemImageNamed:symbolName withConfiguration:symConfig];
 
@@ -48,14 +46,6 @@
         _iconView.tintColor = [UIColor colorWithWhite:1.0 alpha:0.88];
         _iconView.userInteractionEnabled = NO;
         [_circleView addSubview:_iconView];
-
-        _captionLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-        _captionLabel.text = title;
-        _captionLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
-        _captionLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.70];
-        _captionLabel.textAlignment = NSTextAlignmentCenter;
-        _captionLabel.userInteractionEnabled = NO;
-        [self addSubview:_captionLabel];
     }
     return self;
 }
@@ -67,13 +57,14 @@
     CGFloat h = CGRectGetHeight(self.bounds);
     if (w <= 0.0 || h <= 0.0) return;
 
-    CGFloat labelHeight = 13.0;
-    CGFloat spacing = 3.0;
-    CGFloat diameter = MIN(44.0, MAX(32.0, MIN(w - 6.0, h - labelHeight - spacing - 8.0)));
-    CGFloat totalH = diameter + spacing + labelHeight;
-    CGFloat topY = floor((h - totalH) * 0.5);
+    // Match Apple's ~56pt Connectivity circle diameter inside ~68-70pt platter height (~81% of H)
+    CGFloat diameter = round(MIN(w - 8.0, h - 12.0));
+    if (diameter < 36.0) diameter = 36.0;
 
-    self.circleView.frame = CGRectMake(floor((w - diameter) * 0.5), topY, diameter, diameter);
+    self.circleView.frame = CGRectMake(floor((w - diameter) * 0.5),
+                                       floor((h - diameter) * 0.5),
+                                       diameter,
+                                       diameter);
     self.circleView.layer.cornerRadius = diameter * 0.5;
 
     [CATransaction begin];
@@ -81,13 +72,12 @@
     self.activeGradientLayer.frame = self.circleView.bounds;
     [CATransaction commit];
 
-    CGFloat iconSide = round(diameter * 0.54);
+    // Match Apple's native icon-to-circle ratio (~52% of circle diameter, ~29pt inside 56pt circle)
+    CGFloat iconSide = round(diameter * 0.52);
     self.iconView.frame = CGRectMake(floor((diameter - iconSide) * 0.5),
                                      floor((diameter - iconSide) * 0.5),
                                      iconSide,
                                      iconSide);
-
-    self.captionLabel.frame = CGRectMake(0.0, topY + diameter + spacing, w, labelHeight);
 }
 
 - (void)setActiveGradientColors:(NSArray<UIColor *> *)activeGradientColors {
@@ -119,17 +109,15 @@
 - (void)_updateVisualStateAnimated:(BOOL)animated {
     void (^changes)(void) = ^{
         if (self.qxActive) {
-            self.activeGradientLayer.opacity = 0.96;
+            self.activeGradientLayer.opacity = 0.98;
             self.circleView.backgroundColor = [UIColor clearColor];
             self.circleView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
             self.iconView.tintColor = [UIColor whiteColor];
-            self.captionLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.96];
         } else {
             self.activeGradientLayer.opacity = 0.0;
-            self.circleView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.13];
+            self.circleView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
             self.circleView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
             self.iconView.tintColor = [UIColor colorWithWhite:1.0 alpha:0.86];
-            self.captionLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.68];
         }
     };
 
@@ -172,18 +160,14 @@ static UIColor *QXRGB(CGFloat r, CGFloat g, CGFloat b) {
     // 规则：QX 同款红 + 橙黄 + 青蓝三色炫彩渐变
     NSArray<UIColor *> *ruleColors   = @[QXRGB(245, 34, 65), QXRGB(255, 178, 0), QXRGB(24, 196, 235)];
 
-    self.powerButton = [[QXCCCircleButton alloc] initWithTitle:@"开关"
-                                                    symbolName:@"power"
-                                                gradientColors:powerColors];
-    self.directButton = [[QXCCCircleButton alloc] initWithTitle:@"直连"
-                                                     symbolName:@"arrow.up.right"
-                                                 gradientColors:directColors];
-    self.globalButton = [[QXCCCircleButton alloc] initWithTitle:@"全局"
-                                                     symbolName:@"globe"
-                                                 gradientColors:globalColors];
-    self.ruleButton = [[QXCCCircleButton alloc] initWithTitle:@"规则"
-                                                   symbolName:@"line.3.horizontal.decrease.circle"
-                                               gradientColors:ruleColors];
+    self.powerButton  = [[QXCCCircleButton alloc] initWithSymbolName:@"power"
+                                                      gradientColors:powerColors];
+    self.directButton = [[QXCCCircleButton alloc] initWithSymbolName:@"arrow.up.right"
+                                                      gradientColors:directColors];
+    self.globalButton = [[QXCCCircleButton alloc] initWithSymbolName:@"globe"
+                                                      gradientColors:globalColors];
+    self.ruleButton   = [[QXCCCircleButton alloc] initWithSymbolName:@"line.3.horizontal.decrease.circle"
+                                                      gradientColors:ruleColors];
 
     [self.powerButton addTarget:self action:@selector(_powerTapped) forControlEvents:UIControlEventTouchUpInside];
     [self.directButton addTarget:self action:@selector(_directTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -214,8 +198,7 @@ static UIColor *QXRGB(CGFloat r, CGFloat g, CGFloat b) {
     CGFloat H = CGRectGetHeight(self.view.bounds);
     if (W <= 0.0 || H <= 0.0 || self.buttons.count != 4) return;
 
-    // Align each circular button's center X exactly with the 4 stock 1x1 columns below:
-    // Each 1x1 stock tile has width == H, and the inter-column gap is G = (W - 4 * H) / 3.
+    // Align each circular button's center X exactly with the 4 stock 1x1 columns below
     CGFloat colWidth = MIN(H, W / 4.0);
     CGFloat gap = MAX(0.0, (W - 4.0 * colWidth) / 3.0);
 
@@ -288,14 +271,11 @@ static UIColor *QXRGB(CGFloat r, CGFloat g, CGFloat b) {
 
     if (isConnecting) {
         self.powerButton.activeGradientColors = @[QXRGB(80, 175, 255), QXRGB(30, 130, 245)];
-        self.powerButton.captionLabel.text = @"连接中";
         self.powerButton.qxActive = YES;
     } else if (isConnected) {
         self.powerButton.activeGradientColors = @[QXRGB(10, 132, 255), QXRGB(0, 102, 230)];
-        self.powerButton.captionLabel.text = @"已开启";
         self.powerButton.qxActive = YES;
     } else {
-        self.powerButton.captionLabel.text = @"开关";
         self.powerButton.qxActive = NO;
     }
 
