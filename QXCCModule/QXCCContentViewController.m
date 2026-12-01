@@ -2,10 +2,11 @@
 #import "QXVPNManager.h"
 #import <QuartzCore/QuartzCore.h>
 
-@interface QXCCActionButton : UIButton
+@interface QXCCCircleButton : UIControl
+@property (nonatomic, strong) UIView *circleView;
+@property (nonatomic, strong) CAGradientLayer *activeGradientLayer;
 @property (nonatomic, strong) UIImageView *iconView;
 @property (nonatomic, strong) UILabel *captionLabel;
-@property (nonatomic, strong) CAGradientLayer *activeGradientLayer;
 @property (nonatomic, copy) NSArray<UIColor *> *activeGradientColors;
 @property (nonatomic, assign) BOOL qxActive;
 - (instancetype)initWithTitle:(NSString *)title
@@ -13,7 +14,7 @@
                gradientColors:(NSArray<UIColor *> *)gradientColors;
 @end
 
-@implementation QXCCActionButton
+@implementation QXCCCircleButton
 
 - (instancetype)initWithTitle:(NSString *)title
                    symbolName:(NSString *)symbolName
@@ -21,58 +22,72 @@
     self = [super initWithFrame:CGRectZero];
     if (self) {
         _activeGradientColors = [gradientColors copy];
-        self.layer.cornerRadius = 14.0;
-        self.layer.cornerCurve = kCACornerCurveContinuous;
-        self.clipsToBounds = YES;
-        self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        self.backgroundColor = [UIColor clearColor];
+
+        _circleView = [[UIView alloc] initWithFrame:CGRectZero];
+        _circleView.userInteractionEnabled = NO;
+        _circleView.clipsToBounds = YES;
+        _circleView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.13];
+        _circleView.layer.borderWidth = 0.5;
+        _circleView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
+        [self addSubview:_circleView];
 
         _activeGradientLayer = [CAGradientLayer layer];
         _activeGradientLayer.startPoint = CGPointMake(0.0, 0.0);
         _activeGradientLayer.endPoint = CGPointMake(1.0, 1.0);
         _activeGradientLayer.opacity = 0.0;
-        [self.layer insertSublayer:_activeGradientLayer atIndex:0];
+        [_circleView.layer insertSublayer:_activeGradientLayer atIndex:0];
         [self _applyGradientColors];
 
-        UIImageSymbolConfiguration *symConfig = [UIImageSymbolConfiguration configurationWithPointSize:18.0
+        UIImageSymbolConfiguration *symConfig = [UIImageSymbolConfiguration configurationWithPointSize:18.5
                                                                                                 weight:UIImageSymbolWeightSemibold];
         UIImage *icon = [UIImage systemImageNamed:symbolName withConfiguration:symConfig];
 
         _iconView = [[UIImageView alloc] initWithImage:icon];
         _iconView.contentMode = UIViewContentModeScaleAspectFit;
-        _iconView.tintColor = [UIColor whiteColor];
+        _iconView.tintColor = [UIColor colorWithWhite:1.0 alpha:0.88];
         _iconView.userInteractionEnabled = NO;
+        [_circleView addSubview:_iconView];
 
-        _captionLabel = [[UILabel alloc] init];
+        _captionLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         _captionLabel.text = title;
-        _captionLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
-        _captionLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.88];
+        _captionLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
+        _captionLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.70];
         _captionLabel.textAlignment = NSTextAlignmentCenter;
         _captionLabel.userInteractionEnabled = NO;
-
-        UIStackView *vStack = [[UIStackView alloc] initWithArrangedSubviews:@[_iconView, _captionLabel]];
-        vStack.axis = UILayoutConstraintAxisVertical;
-        vStack.alignment = UIStackViewAlignmentCenter;
-        vStack.spacing = 3.0;
-        vStack.userInteractionEnabled = NO;
-        vStack.translatesAutoresizingMaskIntoConstraints = NO;
-
-        [self addSubview:vStack];
-        [NSLayoutConstraint activateConstraints:@[
-            [vStack.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
-            [vStack.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-            [vStack.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.leadingAnchor constant:2.0],
-            [vStack.trailingAnchor constraintLessThanOrEqualToAnchor:self.trailingAnchor constant:-2.0]
-        ]];
+        [self addSubview:_captionLabel];
     }
     return self;
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
+
+    CGFloat w = CGRectGetWidth(self.bounds);
+    CGFloat h = CGRectGetHeight(self.bounds);
+    if (w <= 0.0 || h <= 0.0) return;
+
+    CGFloat labelHeight = 13.0;
+    CGFloat spacing = 3.0;
+    CGFloat diameter = MIN(44.0, MAX(32.0, MIN(w - 6.0, h - labelHeight - spacing - 8.0)));
+    CGFloat totalH = diameter + spacing + labelHeight;
+    CGFloat topY = floor((h - totalH) * 0.5);
+
+    self.circleView.frame = CGRectMake(floor((w - diameter) * 0.5), topY, diameter, diameter);
+    self.circleView.layer.cornerRadius = diameter * 0.5;
+
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    self.activeGradientLayer.frame = self.bounds;
+    self.activeGradientLayer.frame = self.circleView.bounds;
     [CATransaction commit];
+
+    CGFloat iconSide = round(diameter * 0.54);
+    self.iconView.frame = CGRectMake(floor((diameter - iconSide) * 0.5),
+                                     floor((diameter - iconSide) * 0.5),
+                                     iconSide,
+                                     iconSide);
+
+    self.captionLabel.frame = CGRectMake(0.0, topY + diameter + spacing, w, labelHeight);
 }
 
 - (void)setActiveGradientColors:(NSArray<UIColor *> *)activeGradientColors {
@@ -96,23 +111,25 @@
 - (void)setHighlighted:(BOOL)highlighted {
     [super setHighlighted:highlighted];
     [UIView animateWithDuration:0.12 animations:^{
-        self.transform = highlighted ? CGAffineTransformMakeScale(0.93, 0.93) : CGAffineTransformIdentity;
-        self.alpha = highlighted ? 0.80 : 1.0;
+        self.circleView.transform = highlighted ? CGAffineTransformMakeScale(0.90, 0.90) : CGAffineTransformIdentity;
+        self.alpha = highlighted ? 0.82 : 1.0;
     }];
 }
 
 - (void)_updateVisualStateAnimated:(BOOL)animated {
     void (^changes)(void) = ^{
         if (self.qxActive) {
-            self.activeGradientLayer.opacity = 0.92;
-            self.backgroundColor = [UIColor clearColor];
+            self.activeGradientLayer.opacity = 0.96;
+            self.circleView.backgroundColor = [UIColor clearColor];
+            self.circleView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
             self.iconView.tintColor = [UIColor whiteColor];
-            self.captionLabel.textColor = [UIColor whiteColor];
+            self.captionLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.96];
         } else {
             self.activeGradientLayer.opacity = 0.0;
-            self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
-            self.iconView.tintColor = [UIColor colorWithWhite:1.0 alpha:0.88];
-            self.captionLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.78];
+            self.circleView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.13];
+            self.circleView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
+            self.iconView.tintColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+            self.captionLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.68];
         }
     };
 
@@ -130,11 +147,11 @@ static UIColor *QXRGB(CGFloat r, CGFloat g, CGFloat b) {
 }
 
 @interface QXCCContentViewController ()
-@property (nonatomic, strong) UIStackView *stackView;
-@property (nonatomic, strong) QXCCActionButton *powerButton;
-@property (nonatomic, strong) QXCCActionButton *directButton;
-@property (nonatomic, strong) QXCCActionButton *globalButton;
-@property (nonatomic, strong) QXCCActionButton *ruleButton;
+@property (nonatomic, strong) QXCCCircleButton *powerButton;
+@property (nonatomic, strong) QXCCCircleButton *directButton;
+@property (nonatomic, strong) QXCCCircleButton *globalButton;
+@property (nonatomic, strong) QXCCCircleButton *ruleButton;
+@property (nonatomic, strong) NSArray<QXCCCircleButton *> *buttons;
 @property (nonatomic, strong) UIImpactFeedbackGenerator *haptic;
 @end
 
@@ -146,25 +163,25 @@ static UIColor *QXRGB(CGFloat r, CGFloat g, CGFloat b) {
     self.view.backgroundColor = [UIColor clearColor];
     self.haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
 
-    // 开关：蓝色
-    NSArray<UIColor *> *powerColors = @[QXRGB(10, 132, 255), QXRGB(0, 102, 230)];
-    // 直连：黄色（对应 QX 右下角黄色风车）
+    // 开关：苹果蓝渐变
+    NSArray<UIColor *> *powerColors  = @[QXRGB(10, 132, 255), QXRGB(0, 102, 230)];
+    // 直连：QX 同款金黄色渐变
     NSArray<UIColor *> *directColors = @[QXRGB(255, 196, 0), QXRGB(235, 148, 0)];
-    // 全局：蓝绿色（对应 QX 右下角青蓝风车）
+    // 全局：QX 同款蓝绿色渐变
     NSArray<UIColor *> *globalColors = @[QXRGB(38, 208, 232), QXRGB(0, 147, 209)];
-    // 规则：红 + 黄 + 青蓝三色炫彩（对应 QX 右下角彩色风车）
-    NSArray<UIColor *> *ruleColors = @[QXRGB(245, 34, 65), QXRGB(255, 178, 0), QXRGB(24, 196, 235)];
+    // 规则：QX 同款红 + 橙黄 + 青蓝三色炫彩渐变
+    NSArray<UIColor *> *ruleColors   = @[QXRGB(245, 34, 65), QXRGB(255, 178, 0), QXRGB(24, 196, 235)];
 
-    self.powerButton = [[QXCCActionButton alloc] initWithTitle:@"开关"
+    self.powerButton = [[QXCCCircleButton alloc] initWithTitle:@"开关"
                                                     symbolName:@"power"
                                                 gradientColors:powerColors];
-    self.directButton = [[QXCCActionButton alloc] initWithTitle:@"直连"
+    self.directButton = [[QXCCCircleButton alloc] initWithTitle:@"直连"
                                                      symbolName:@"arrow.up.right"
                                                  gradientColors:directColors];
-    self.globalButton = [[QXCCActionButton alloc] initWithTitle:@"全局"
+    self.globalButton = [[QXCCCircleButton alloc] initWithTitle:@"全局"
                                                      symbolName:@"globe"
                                                  gradientColors:globalColors];
-    self.ruleButton = [[QXCCActionButton alloc] initWithTitle:@"规则"
+    self.ruleButton = [[QXCCCircleButton alloc] initWithTitle:@"规则"
                                                    symbolName:@"line.3.horizontal.decrease.circle"
                                                gradientColors:ruleColors];
 
@@ -173,25 +190,10 @@ static UIColor *QXRGB(CGFloat r, CGFloat g, CGFloat b) {
     [self.globalButton addTarget:self action:@selector(_globalTapped) forControlEvents:UIControlEventTouchUpInside];
     [self.ruleButton addTarget:self action:@selector(_ruleTapped) forControlEvents:UIControlEventTouchUpInside];
 
-    self.stackView = [[UIStackView alloc] initWithArrangedSubviews:@[
-        self.powerButton,
-        self.directButton,
-        self.globalButton,
-        self.ruleButton
-    ]];
-    self.stackView.axis = UILayoutConstraintAxisHorizontal;
-    self.stackView.distribution = UIStackViewDistributionFillEqually;
-    self.stackView.alignment = UIStackViewAlignmentFill;
-    self.stackView.spacing = 8.0;
-    self.stackView.translatesAutoresizingMaskIntoConstraints = NO;
-
-    [self.view addSubview:self.stackView];
-    [NSLayoutConstraint activateConstraints:@[
-        [self.stackView.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:7.0],
-        [self.stackView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:-7.0],
-        [self.stackView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:8.0],
-        [self.stackView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-8.0]
-    ]];
+    self.buttons = @[self.powerButton, self.directButton, self.globalButton, self.ruleButton];
+    for (QXCCCircleButton *btn in self.buttons) {
+        [self.view addSubview:btn];
+    }
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(_syncUI)
@@ -203,6 +205,24 @@ static UIColor *QXRGB(CGFloat r, CGFloat g, CGFloat b) {
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+
+    CGFloat W = CGRectGetWidth(self.view.bounds);
+    CGFloat H = CGRectGetHeight(self.view.bounds);
+    if (W <= 0.0 || H <= 0.0 || self.buttons.count != 4) return;
+
+    // Align each circular button's center X exactly with the 4 stock 1x1 columns below:
+    // Each 1x1 stock tile has width == H, and the inter-column gap is G = (W - 4 * H) / 3.
+    CGFloat colWidth = MIN(H, W / 4.0);
+    CGFloat gap = MAX(0.0, (W - 4.0 * colWidth) / 3.0);
+
+    for (NSUInteger i = 0; i < 4; i++) {
+        CGFloat x = i * (colWidth + gap);
+        self.buttons[i].frame = CGRectMake(round(x), 0.0, round(colWidth), H);
+    }
 }
 
 - (void)viewWillAppear:(BOOL)animated {
